@@ -79,6 +79,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -221,6 +222,7 @@ fun RegexTesterScreen(
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showFlagsMenu by remember { mutableStateOf(false) }
     var selectedMatchIndex by remember { mutableStateOf(0) }
+    var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
 
     val testTextScrollState = rememberScrollState()
     val testTextFocusRequester = remember { FocusRequester() }
@@ -228,6 +230,13 @@ fun RegexTesterScreen(
     val keyboardController = LocalSoftwareKeyboardController.current
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
+
+    // Reset to the first match when user types or changes the pattern
+    LaunchedEffect(state.pattern) {
+        if (state.matches.isNotEmpty()) {
+            selectedMatchIndex = 0
+        }
+    }
 
     // Keep selectedMatchIndex valid when matches update
     LaunchedEffect(state.matches) {
@@ -240,14 +249,21 @@ fun RegexTesterScreen(
         }
     }
 
-    // Auto-scroll Test Text directly to the currently selected match position
-    LaunchedEffect(selectedMatchIndex, state.matches) {
+    // Auto-scroll Test Text directly to the current/first match position
+    LaunchedEffect(selectedMatchIndex, state.matches, state.pattern, textLayoutResult) {
         if (state.matches.isNotEmpty() && selectedMatchIndex in state.matches.indices) {
             val currentMatch = state.matches[selectedMatchIndex]
-            val charIndex = currentMatch.range.first
-            val lineCount = state.testString.take(charIndex.coerceIn(0, state.testString.length)).count { it == '\n' }
-            val approxLineHeightPx = 52
-            val targetScrollY = (lineCount * approxLineHeightPx).coerceIn(0, testTextScrollState.maxValue)
+            val charIndex = currentMatch.range.first.coerceIn(0, (state.testString.length - 1).coerceAtLeast(0))
+            val lineTop = textLayoutResult?.let { layout ->
+                if (charIndex < layout.layoutInput.text.length) {
+                    val line = layout.getLineForOffset(charIndex)
+                    layout.getLineTop(line).toInt()
+                } else null
+            } ?: run {
+                val lineCount = state.testString.take(charIndex).count { it == '\n' }
+                lineCount * 60
+            }
+            val targetScrollY = (lineTop - 32).coerceIn(0, testTextScrollState.maxValue)
             testTextScrollState.animateScrollTo(targetScrollY)
         }
     }
@@ -482,6 +498,7 @@ fun RegexTesterScreen(
                             BasicTextField(
                                 value = state.testString,
                                 onValueChange = { viewModel.updateTestString(it) },
+                                onTextLayout = { textLayoutResult = it },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .focusRequester(testTextFocusRequester),
