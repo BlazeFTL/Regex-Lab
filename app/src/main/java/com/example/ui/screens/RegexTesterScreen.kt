@@ -161,7 +161,7 @@ class RegexHighlightTransformation(
                 return (offset * 2).coerceIn(0, annotatedString.length)
             }
             override fun transformedToOriginal(offset: Int): Int {
-                return (offset / 2).coerceIn(0, text.length)
+                return ((offset + 1) / 2).coerceIn(0, text.length)
             }
         }
 
@@ -193,7 +193,7 @@ object CharBreakTransformation : VisualTransformation {
                 return (offset * 2).coerceIn(0, annotatedString.length)
             }
             override fun transformedToOriginal(offset: Int): Int {
-                return (offset / 2).coerceIn(0, text.length)
+                return ((offset + 1) / 2).coerceIn(0, text.length)
             }
         }
 
@@ -231,41 +231,35 @@ fun RegexTesterScreen(
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
 
-    // Reset to the first match when user types or changes the pattern
+    // Reset to the first match when the pattern changes
     LaunchedEffect(state.pattern) {
-        if (state.matches.isNotEmpty()) {
-            selectedMatchIndex = 0
-        }
+        selectedMatchIndex = 0
     }
 
     // Keep selectedMatchIndex valid when matches update
     LaunchedEffect(state.matches) {
-        if (state.matches.isNotEmpty()) {
-            if (selectedMatchIndex !in state.matches.indices) {
-                selectedMatchIndex = 0
-            }
-        } else {
+        if (selectedMatchIndex !in state.matches.indices) {
             selectedMatchIndex = 0
         }
     }
 
-    // Auto-scroll Test Text directly to the current/first match position
-    LaunchedEffect(selectedMatchIndex, state.matches, state.pattern, textLayoutResult) {
-        if (state.matches.isNotEmpty() && selectedMatchIndex in state.matches.indices) {
-            val currentMatch = state.matches[selectedMatchIndex]
-            val charIndex = currentMatch.range.first.coerceIn(0, (state.testString.length - 1).coerceAtLeast(0))
-            val lineTop = textLayoutResult?.let { layout ->
-                if (charIndex < layout.layoutInput.text.length) {
-                    val line = layout.getLineForOffset(charIndex)
-                    layout.getLineTop(line).toInt()
-                } else null
-            } ?: run {
-                val lineCount = state.testString.take(charIndex).count { it == '\n' }
-                lineCount * 60
-            }
-            val targetScrollY = (lineTop - 32).coerceIn(0, testTextScrollState.maxValue)
-            testTextScrollState.animateScrollTo(targetScrollY)
-        }
+    // Scroll to the selected match after match navigation or a pattern/flag change,
+    // never while the user is editing the test text.
+    var scrollPending by remember { mutableStateOf(true) }
+    LaunchedEffect(selectedMatchIndex, state.pattern, state.flags) {
+        scrollPending = true
+    }
+    LaunchedEffect(scrollPending, state.matches, state.isEvaluating, textLayoutResult) {
+        if (!scrollPending || state.isEvaluating) return@LaunchedEffect
+        val currentMatch = state.matches.getOrNull(selectedMatchIndex) ?: return@LaunchedEffect
+        val charIndex = currentMatch.range.first.coerceIn(0, (state.testString.length - 1).coerceAtLeast(0))
+        val lineTop = textLayoutResult?.let { layout ->
+            // The field text has a zero-width space after every character, so offsets are doubled.
+            val transformedOffset = (charIndex * 2).coerceAtMost((layout.layoutInput.text.length - 1).coerceAtLeast(0))
+            layout.getLineTop(layout.getLineForOffset(transformedOffset)).toInt()
+        } ?: (state.testString.take(charIndex).count { it == '\n' } * 60)
+        testTextScrollState.animateScrollTo((lineTop - 32).coerceIn(0, testTextScrollState.maxValue))
+        scrollPending = false
     }
 
     Box(
@@ -1049,6 +1043,78 @@ fun RegexTesterScreen(
                             ),
                             singleLine = true
                         )
+                    }
+                }
+
+                // TEST TEXT INPUT (Replace Mode)
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    colors = CardDefaults.cardColors(containerColor = Color.White),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "TEST TEXT INPUT",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Slate600,
+                                letterSpacing = 1.sp
+                            )
+                            Text(
+                                text = "(${state.testString.length} chars)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Slate600
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        val replaceModeTransformation = remember(state.matches) {
+                            RegexHighlightTransformation(state.matches, null)
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            if (state.testString.isEmpty()) {
+                                Text(
+                                    text = "Paste Or Type Here...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Slate300,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.padding(top = 2.dp)
+                                )
+                            }
+
+                            BasicTextField(
+                                value = state.testString,
+                                onValueChange = { viewModel.updateTestString(it) },
+                                modifier = Modifier.fillMaxWidth(),
+                                visualTransformation = replaceModeTransformation,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 14.sp,
+                                    lineHeight = 22.sp,
+                                    color = Slate900
+                                ),
+                                cursorBrush = SolidColor(activeTheme.primaryColor)
+                            )
+                        }
                     }
                 }
 

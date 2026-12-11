@@ -1,69 +1,167 @@
 name: Build APK
+
 on:
   push:
     branches:
       - main
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Create a GitHub Release with the APK and an auto-generated changelog"
+        type: boolean
+        default: false
+      bump_version:
+        description: "Bump version first (1.0.0 -> 1.0.1 ... 1.0.9 -> 1.1.0)"
+        type: boolean
+        default: false
+      optimize:
+        description: "Shrink APK (R8, resource shrinking, PNG crunching)"
+        type: boolean
+        default: true
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve options
+        id: opt
+        env:
+          EVENT: ${{ github.event_name }}
+          IN_RELEASE: ${{ inputs.release }}
+          IN_BUMP: ${{ inputs.bump_version }}
+          IN_OPTIMIZE: ${{ inputs.optimize }}
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            echo "release=$IN_RELEASE" >> "$GITHUB_OUTPUT"
+            echo "bump=$IN_BUMP" >> "$GITHUB_OUTPUT"
+            echo "optimize=$IN_OPTIMIZE" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "bump=false" >> "$GITHUB_OUTPUT"
+            echo "optimize=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
 
-      - name: Accept Licenses and Install SDK 36
+      - name: Install SDK packages
         run: |
-          yes | sdkmanager --licenses || true
-          sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools" || true
+          yes | sdkmanager --licenses > /dev/null || true
+          for pkg in "platforms;android-36" "platforms;android-36.1" "build-tools;36.0.0" "platform-tools"; do
+            sdkmanager "$pkg" || true
+          done
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: "9.3.1"
 
-      - name: Verify debug keystore
+      - name: Verify signing keystore
         run: |
-          test -f debug.keystore || { echo "debug.keystore missing in repo root"; exit 1; }
+          test -f debug.keystore || { echo "::error::debug.keystore missing in repo root"; exit 1; }
           keytool -list -keystore debug.keystore -storepass android | grep -i -E "fingerprint|androiddebugkey"
 
-      - name: Patch build.gradle.kts
+      - name: Bump version
+        if: steps.opt.outputs.bump == 'true'
         run: |
-          python3 - <<'EOF'
-          import re
-          with open('app/build.gradle.kts', 'r') as f:
-              content = f.read()
-          new_debug = '''debug {
-              isCrunchPngs = true
-              isMinifyEnabled = true
-              isShrinkResources = true
-              signingConfig = signingConfigs.getByName("debugConfig")
-              proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-          }'''
-          content = re.sub(r'debug\s*\{[^}]*\}', new_debug, content)
-          with open('app/build.gradle.kts', 'w') as f:
-              f.write(content)
-          EOF
+          [ -f version.properties ] || echo "VERSION_NAME=1.0.0" > version.properties
+          CUR=$(grep -E '^VERSION_NAME=' version.properties | cut -d= -f2 | tr -d '[:space:]')
+          IFS=. read -r MA MI PA <<< "$CUR"
+          MA=${MA:-1}; MI=${MI:-0}; PA=${PA:-0}
+          PA=$((PA + 1))
+          if [ "$PA" -gt 9 ]; then PA=0; MI=$((MI + 1)); fi
+          if [ "$MI" -gt 9 ]; then MI=0; MA=$((MA + 1)); fi
+          echo "VERSION_NAME=$MA.$MI.$PA" > version.properties
+          echo "Version: $CUR -> $MA.$MI.$PA"
 
-      - name: Ensure proguard-rules.pro exists
-        run: touch app/proguard-rules.pro
+      - name: Read version
+        id: ver
+        run: |
+          VERSION=$(grep -E '^VERSION_NAME=' version.properties | cut -d= -f2 | tr -d '[:space:]')
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+          echo "apk=${{ github.event.repository.name }}-v$VERSION.apk" >> "$GITHUB_OUTPUT"
 
-      - name: Build Debug APK
-        run: gradle assembleDebug --stacktrace
+      - name: Check release tag is free
+        if: steps.opt.outputs.release == 'true'
+        run: |
+          if git ls-remote --exit-code --tags origin "refs/tags/${{ steps.ver.outputs.tag }}" > /dev/null 2>&1; then
+            echo "::error::Tag ${{ steps.ver.outputs.tag }} already exists. Tick 'Bump version' to release a new version."
+            exit 1
+          fi
+
+      - name: Build APK
+        run: gradle assembleRelease -Poptimize=${{ steps.opt.outputs.optimize }} --stacktrace
 
       - name: Rename APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk ${{ github.event.repository.name }}.apk
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk "${{ steps.ver.outputs.apk }}"
+          ls -l "${{ steps.ver.outputs.apk }}"
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "${{ steps.ver.outputs.apk }}" | grep -E "SHA-256" || true
+          fi
 
       - name: Upload APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: ${{ github.event.repository.name }}
-          path: ${{ github.event.repository.name }}.apk
+          path: ${{ steps.ver.outputs.apk }}
+          archive: false
+
+      - name: Commit version bump
+        if: steps.opt.outputs.bump == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add version.properties
+          git commit -m "Bump version to ${{ steps.ver.outputs.version }} [skip ci]"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
+
+      - name: Generate changelog
+        id: notes
+        if: steps.opt.outputs.release == 'true'
+        run: |
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          TAG="${{ steps.ver.outputs.tag }}"
+          PREV=$(git tag --list 'v*' --sort=-v:refname | grep -v -x "$TAG" | head -n 1 || true)
+          if [ -n "$PREV" ]; then RANGE="$PREV..HEAD"; else RANGE="HEAD"; fi
+          LOG=$(git log "$RANGE" --no-merges --pretty='- %s (%h)' -n 100 | grep -v -i -E '\[skip ci\]|^- Bump version' || true)
+          {
+            echo "## What's changed"
+            echo
+            if [ -n "$LOG" ]; then echo "$LOG"; else echo "- Maintenance release"; fi
+            echo
+            if [ -n "$PREV" ]; then
+              echo "**Full changelog:** https://github.com/${GITHUB_REPOSITORY}/compare/${PREV}...${TAG}"
+            fi
+          } > release-notes.md
+          cat release-notes.md
+
+      - name: Create release
+        if: steps.opt.outputs.release == 'true'
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          target_commitish: ${{ steps.notes.outputs.sha }}
+          name: ${{ github.event.repository.name }} ${{ steps.ver.outputs.tag }}
+          body_path: release-notes.md
+          files: ${{ steps.ver.outputs.apk }}
+          fail_on_unmatched_files: true

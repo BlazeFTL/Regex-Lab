@@ -324,4 +324,48 @@ object CheatSheetData {
             testString = "Smith, John"
         )
     )
+
+    private val tryOuts = mapOf(
+        "cc_dot" to TryOut("c.t"),
+        "a_start" to TryOut("^Hello", "gm"),
+        "a_end" to TryOut("end$"),
+        "a_boundary" to TryOut("\\bcat\\b"),
+        "a_nonboundary" to TryOut("\\Bcat"),
+        "q_star" to TryOut("go*d"),
+        "q_plus" to TryOut("a+"),
+        "q_opt" to TryOut("colou?r"),
+        "q_exact" to TryOut("\\d{3}"),
+        "q_range" to TryOut("\\w{3,5}"),
+        "q_lazy" to TryOut("<.*?>"),
+        "g_capturing" to TryOut("(\\d{3})-(\\d{4})"),
+        "g_noncapturing" to TryOut("(?:http|https)://\\w+"),
+        "g_named" to TryOut("(?<year>\\d{4})-(?<month>\\d{2})"),
+        "g_set" to TryOut("[aeiou]"),
+        "g_negatedset" to TryOut("[^0-9]"),
+        "g_or" to TryOut("cat|dog"),
+        "la_pos_head" to TryOut("\\d+(?=\\$)"),
+        "la_neg_head" to TryOut("\\d+(?!\\$)"),
+        "la_pos_behind" to TryOut("(?<=\\$)\\d+"),
+        "la_neg_behind" to TryOut("(?<!\\$)\\d+"),
+        "sp_escape" to TryOut("domain\\.com"),
+        "sub_match" to TryOut("\\d+", "g", "[$0]"),
+        "sub_group1" to TryOut("(\\w+), (\\w+)", "g", "$2 $1")
+    )
+
+    /** Pattern to load into the tester. Many tokens (like `*` or `(...)`) are not valid regex on their own. */
+    fun tryOut(item: CheatSheetItem): PrebuiltPattern {
+        val t = tryOuts[item.id] ?: TryOut(item.token)
+        return PrebuiltPattern(
+            id = item.id,
+            category = item.category.title,
+            title = item.title,
+            pattern = t.pattern,
+            flags = t.flags,
+            description = item.description,
+            sampleText = item.testString,
+            replacePattern = t.replace
+        )
+    }
+
+    private class TryOut(val pattern: String, val flags: String = "g", val replace: String = "")
 }

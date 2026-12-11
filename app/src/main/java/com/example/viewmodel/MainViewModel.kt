@@ -15,6 +15,7 @@ import com.example.model.PrebuiltPattern
 import com.example.model.RegexFlag
 import com.example.model.TutorialData
 import com.example.model.TutorialLesson
+import com.example.util.SafeRegex
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,6 +24,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.regex.PatternSyntaxException
 
@@ -44,6 +46,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _regexState = MutableStateFlow(RegexEvaluationState())
     val regexState: StateFlow<RegexEvaluationState> = _regexState.asStateFlow()
+
+    private var evalJob: Job? = null
+    private var persistJob: Job? = null
 
     // Selected navigation tab (0 = Tester, 1 = Cheat Sheet, 2 = Tutorials, 3 = Saved / History)
     private val _selectedTab = MutableStateFlow(0)
@@ -123,7 +128,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         val savedFlagsStr = prefs.getString("saved_flags", "gi") ?: "gi"
         val initialFlags = parseFlags(savedFlagsStr)
-        _regexState.value = _regexState.value.copy(flags = initialFlags)
+        _regexState.value = _regexState.value.copy(
+            flags = initialFlags,
+            pattern = prefs.getString("session_pattern", "") ?: "",
+            testString = prefs.getString("session_text", "") ?: "",
+            replaceString = prefs.getString("session_replace", "") ?: "",
+            isReplaceMode = prefs.getBoolean("session_replace_mode", false)
+        )
 
         // Clean up any historical duplicate entries in database
         viewModelScope.launch {
@@ -169,16 +180,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updatePattern(newPattern: String) {
         _regexState.value = _regexState.value.copy(pattern = newPattern)
         evaluateRegex()
+        persistSession()
     }
 
     fun updateTestString(newText: String) {
         _regexState.value = _regexState.value.copy(testString = newText)
         evaluateRegex()
+        persistSession()
     }
 
     fun updateReplaceString(newReplace: String) {
         _regexState.value = _regexState.value.copy(replaceString = newReplace)
         evaluateRegex()
+        persistSession()
+    }
+
+    private fun persistSession() {
+        persistJob?.cancel()
+        persistJob = viewModelScope.launch {
+            delay(400)
+            val s = _regexState.value
+            prefs.edit()
+                .putString("session_pattern", s.pattern)
+                .putString("session_text", s.testString.take(200_000))
+                .putString("session_replace", s.replaceString)
+                .putBoolean("session_replace_mode", s.isReplaceMode)
+                .apply()
+        }
     }
 
     fun commitCurrentSessionToHistory() {
@@ -256,6 +284,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleReplaceMode(enabled: Boolean) {
         _regexState.value = _regexState.value.copy(isReplaceMode = enabled)
         evaluateRegex()
+        persistSession()
     }
 
     fun loadPrebuiltPattern(prebuilt: PrebuiltPattern) {
@@ -270,9 +299,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             pattern = prebuilt.pattern,
             testString = prebuilt.sampleText,
             replaceString = prebuilt.replacePattern,
+            isReplaceMode = prebuilt.replacePattern.isNotEmpty(),
             flags = flagsSet
         )
+        saveFlags(flagsSet)
         evaluateRegex()
+        persistSession()
         _selectedTab.value = 0 // Switch to tester screen
     }
 
@@ -288,9 +320,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             pattern = pattern,
             testString = testStr,
             replaceString = replaceStr,
+            isReplaceMode = replaceStr.isNotEmpty(),
             flags = flagsSet
         )
+        saveFlags(flagsSet)
         evaluateRegex()
+        persistSession()
         _selectedTab.value = 0
     }
 
@@ -317,31 +352,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun evaluateRegex() {
-        val patternStr = _regexState.value.pattern
-        val testStr = _regexState.value.testString
-        val replaceStr = _regexState.value.replaceString
-        val flags = _regexState.value.flags
+    private class EvalOutcome(
+        val matches: List<MatchResultItem>,
+        val replaceOutput: String,
+        val error: String?
+    )
 
-        if (patternStr.isEmpty()) {
-            _regexState.value = _regexState.value.copy(
-                matches = emptyList(),
-                replaceOutput = testStr,
-                error = null
-            )
-            return
-        }
-
-        try {
-            val kotlinOptions = flags.mapNotNull { it.option }.toSet()
-            val regex = Regex(patternStr, kotlinOptions)
+    private fun computeRegex(
+        patternStr: String,
+        testStr: String,
+        replaceStr: String,
+        flags: Set<RegexFlag>,
+        replaceMode: Boolean
+    ): EvalOutcome {
+        return try {
+            val regex = Regex(patternStr, flags.mapNotNull { it.option }.toSet())
             val isGlobal = flags.contains(RegexFlag.GLOBAL)
 
             val matchSequence = if (isGlobal) {
                 regex.findAll(testStr)
             } else {
-                val singleMatch = regex.find(testStr)
-                if (singleMatch != null) sequenceOf(singleMatch) else emptySequence()
+                listOfNotNull(regex.find(testStr)).asSequence()
             }
 
             val matchResults = matchSequence.mapIndexed { idx, match ->
@@ -364,7 +395,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }.toList()
 
             val replaceRes = try {
-                if (_regexState.value.isReplaceMode) {
+                if (replaceMode) {
                     if (replaceStr.isEmpty()) {
                         testStr
                     } else if (isGlobal) {
@@ -377,23 +408,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 "Replace Error: ${e.localizedMessage}"
             }
 
-            _regexState.value = _regexState.value.copy(
-                matches = matchResults,
-                replaceOutput = replaceRes,
-                error = null
-            )
+            EvalOutcome(matchResults, replaceRes, null)
         } catch (e: PatternSyntaxException) {
-            _regexState.value = _regexState.value.copy(
-                matches = emptyList(),
-                replaceOutput = "",
-                error = "Syntax Error: ${e.description ?: e.message}"
-            )
+            EvalOutcome(emptyList(), "", "Syntax Error: ${e.description ?: e.message}")
+        } catch (e: StackOverflowError) {
+            EvalOutcome(emptyList(), "", "Pattern is too complex for the regex engine.")
         } catch (e: Exception) {
-            _regexState.value = _regexState.value.copy(
-                matches = emptyList(),
-                replaceOutput = "",
-                error = e.localizedMessage ?: "Invalid Regex Expression"
-            )
+            EvalOutcome(emptyList(), "", e.localizedMessage ?: "Invalid Regex Expression")
+        }
+    }
+
+    private fun evaluateRegex() {
+        evalJob?.cancel()
+        val s = _regexState.value
+
+        if (s.pattern.isEmpty()) {
+            _regexState.update {
+                it.copy(matches = emptyList(), replaceOutput = s.testString, error = null, isEvaluating = false)
+            }
+            return
+        }
+
+        _regexState.update { it.copy(isEvaluating = true) }
+        evalJob = viewModelScope.launch {
+            val outcome = SafeRegex.run {
+                computeRegex(s.pattern, s.testString, s.replaceString, s.flags, s.isReplaceMode)
+            }
+            _regexState.update {
+                if (outcome != null) {
+                    it.copy(
+                        matches = outcome.matches,
+                        replaceOutput = outcome.replaceOutput,
+                        error = outcome.error,
+                        isEvaluating = false
+                    )
+                } else {
+                    it.copy(
+                        matches = emptyList(),
+                        replaceOutput = "",
+                        error = "Timed out. Pattern may cause catastrophic backtracking (e.g. nested quantifiers like (a+)+).",
+                        isEvaluating = false
+                    )
+                }
+            }
         }
     }
 

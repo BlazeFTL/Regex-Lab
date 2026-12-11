@@ -44,6 +44,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.filter
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -94,8 +95,15 @@ fun CheatSheetScreen(
     )
 
     LaunchedEffect(lazyListState) {
-        snapshotFlow { lazyListState.firstVisibleItemIndex to lazyListState.firstVisibleItemScrollOffset }
-            .collect { (index, offset) ->
+        snapshotFlow {
+            Triple(
+                lazyListState.firstVisibleItemIndex,
+                lazyListState.firstVisibleItemScrollOffset,
+                lazyListState.isScrollInProgress
+            )
+        }
+            .filter { !it.third }
+            .collect { (index, offset, _) ->
                 viewModel.updateCheatSheetScroll(index, offset)
             }
     }
@@ -211,17 +219,7 @@ fun CheatSheetScreen(
 
                                 IconButton(
                                     onClick = {
-                                        viewModel.loadPrebuiltPattern(
-                                            PrebuiltPattern(
-                                                id = item.id,
-                                                category = item.category.title,
-                                                title = item.title,
-                                                pattern = item.token,
-                                                flags = "g",
-                                                description = item.description,
-                                                sampleText = item.testString
-                                            )
-                                        )
+                                        viewModel.loadPrebuiltPattern(CheatSheetData.tryOut(item))
                                     },
                                     modifier = Modifier.size(32.dp)
                                 ) {

@@ -232,7 +232,7 @@ object TutorialData {
             title = "10. Lookbehind Assertions (?<=...) & Password Validation",
             concept = "Lookbehinds & Multi-rule Validation",
             detailedGuide = "Lookbehinds look backward from the current position. Lookarounds combined with ^ and $ allow enforcing complex constraints like password rules in a single regex!",
-            sampleText = "P@ssword123 admin pass123 SECURE_99",
+            sampleText = "P@ssword123\nadmin\npass123\nSECURE_99",
             targetGoalDescription = "Match passwords that have: at least 8 chars, at least one uppercase letter, at least one digit, and at least one special symbol (@ or _).",
             initialPattern = "",
             solutionPattern = "^(?=.*[A-Z])(?=.*\\d)(?=.*[@_]).{8,}$",

@@ -70,7 +70,8 @@ fun SavedPatternsScreen(
     val clipboardManager = LocalClipboardManager.current
 
     val categories = savedList.map { it.category }.distinct()
-    val filteredList = if (selectedCategory == null) savedList else savedList.filter { it.category == selectedCategory }
+    val activeCategory = selectedCategory?.takeIf { it in categories }
+    val filteredList = if (activeCategory == null) savedList else savedList.filter { it.category == activeCategory }
 
     Column(
         modifier = modifier
@@ -110,7 +111,7 @@ fun SavedPatternsScreen(
                     ) {
                         item {
                             FilterChip(
-                                selected = selectedCategory == null,
+                                selected = activeCategory == null,
                                 onClick = { selectedCategory = null },
                                 label = { Text("All (${savedList.size})") },
                                 colors = FilterChipDefaults.filterChipColors(
@@ -124,7 +125,7 @@ fun SavedPatternsScreen(
                         }
 
                         items(categories) { cat ->
-                            val isSelected = selectedCategory == cat
+                            val isSelected = activeCategory == cat
                             FilterChip(
                                 selected = isSelected,
                                 onClick = { selectedCategory = if (isSelected) null else cat },

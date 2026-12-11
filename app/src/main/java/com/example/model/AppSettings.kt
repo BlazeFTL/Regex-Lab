@@ -16,7 +16,7 @@ object AppThemeData {
     val StaticThemes = listOf(
         AppTheme(
             id = "teal",
-            name = "Teal Teal",
+            name = "Classic Teal",
             isGradient = false,
             primaryColor = Color(0xFF0D9488),
             primaryContainer = Color(0xFFCCFBF1),

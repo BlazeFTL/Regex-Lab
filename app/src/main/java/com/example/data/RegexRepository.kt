@@ -15,7 +15,7 @@ class RegexRepository(private val regexDao: RegexDao) {
     }
 
     suspend fun clearAllHistory() {
-        regexDao.clearAllSavedPatterns()
+        regexDao.clearHistory()
     }
 
     suspend fun deleteDuplicateHistory() {
